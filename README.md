@@ -68,10 +68,12 @@ Notes:
 - Maintained respectful stewardship language that acknowledges Indigenous care of land and water
 - Added an on-page "What This Bioregion Lens Conveys" panel that explains color and motif choices
 
-### Phase 1 — Real-time Sync (next)
-- Polling loop so dashboard auto-updates when you log a new Seek/iNat observation
-- Real-Time Neighborhood Observation Pulse: after each new observation, rank SF neighborhoods by observation volume
+### Phase 1 — Real-time Sync (in progress)
+- Live polling loop now checks `/api/observations/latest` every 90 seconds and auto-refreshes the dashboard when a new observation is detected
+- Real-Time Neighborhood Observation Pulse (next): after each new observation, rank SF neighborhoods by observation volume
 - Optional push notifications (web push or SMS) when a species you've observed is spotted nearby
+
+Detailed execution plan: [ROADMAP.md](./ROADMAP.md)
 
 ### Phase 2 — Community Layer
 - See neighbor observations in your micro-zone (SF neighborhood-level)

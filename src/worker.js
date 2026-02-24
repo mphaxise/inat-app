@@ -222,7 +222,7 @@ async function handleLatest(url, env) {
       },
       global_recent: globalObs,
     },
-    { cacheControl: "public, max-age=120, stale-while-revalidate=300" }
+    { cacheControl: "public, max-age=30, stale-while-revalidate=120" }
   );
 }
 
@@ -605,6 +605,62 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       margin-top: 0.58rem;
       color: rgba(246, 255, 239, 0.88);
       font-size: 0.95rem;
+    }
+
+    .refresh-controls {
+      margin-top: 0.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.7rem;
+      position: relative;
+      z-index: 1;
+    }
+
+    .refresh-status {
+      border-radius: 999px;
+      border: 1px solid rgba(255, 239, 210, 0.34);
+      background: rgba(255, 244, 223, 0.22);
+      color: rgba(255, 248, 237, 0.96);
+      padding: 0.3rem 0.65rem;
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+
+    .refresh-status.ok {
+      border-color: rgba(165, 242, 193, 0.54);
+      background: rgba(49, 122, 68, 0.4);
+      color: #effff4;
+    }
+
+    .refresh-status.warn {
+      border-color: rgba(255, 221, 154, 0.62);
+      background: rgba(150, 98, 21, 0.4);
+      color: #fff4de;
+    }
+
+    .refresh-status.error {
+      border-color: rgba(255, 183, 183, 0.66);
+      background: rgba(122, 33, 33, 0.46);
+      color: #ffe8e8;
+    }
+
+    .refresh-button {
+      border: 1px solid rgba(255, 242, 217, 0.46);
+      background: rgba(255, 247, 232, 0.17);
+      color: #fff4de;
+      border-radius: 999px;
+      padding: 0.34rem 0.75rem;
+      font-size: 0.75rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background-color 180ms ease, transform 180ms ease;
+    }
+
+    .refresh-button:hover {
+      background: rgba(255, 247, 232, 0.26);
+      transform: translateY(-1px);
     }
 
     #root {
@@ -1087,6 +1143,11 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       .lens-grid {
         grid-template-columns: 1fr;
       }
+
+      .refresh-controls {
+        align-items: flex-start;
+        flex-direction: column;
+      }
     }
   </style>
 </head>
@@ -1098,16 +1159,52 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       <p id="bioregion-pill" class="bioregion-pill">Bioregion lens: San Francisco Bay + California Coast</p>
       <p id="land-note" class="land-note">Observe with care, and with respect for Indigenous stewards of land and water, past and present.</p>
       <p id="user-label" class="live-metrics">Syncing your field notes...</p>
+      <div class="refresh-controls">
+        <span id="refresh-status" class="refresh-status">Initializing live poller...</span>
+        <button id="refresh-now" class="refresh-button" type="button">Refresh now</button>
+      </div>
     </header>
     <main id="root">
       <div class="card loader">Fetching your latest observations...</div>
     </main>
   </div>
   <script>
+    const POLL_INTERVAL_MS = 90 * 1000;
+    let pollTimer = null;
+    let lastObservationId = null;
+
     function esc(value) {
       return String(value ?? '').replace(/[&<>"']/g, function(char) {
         return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char];
       });
+    }
+
+    function formatClock(now = Date.now()) {
+      return new Date(now).toLocaleTimeString('en-US', {
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit'
+      });
+    }
+
+    function setRefreshStatus(message, tone) {
+      const statusEl = document.getElementById('refresh-status');
+      if (!statusEl) return;
+      statusEl.textContent = message;
+      statusEl.className = 'refresh-status ' + (tone || 'ok');
+    }
+
+    function getLatestObservationId(payload) {
+      return payload?.your_observation?.id ?? null;
+    }
+
+    async function fetchLatestObservation() {
+      const latestRes = await fetch('/api/observations/latest', { cache: 'no-store' });
+      const latest = await latestRes.json();
+      if (!latestRes.ok) {
+        throw new Error(latest.error || 'Failed to fetch latest observation');
+      }
+      return latest;
     }
 
     function qualityTone(grade) {
@@ -1339,15 +1436,19 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       }).join('');
     }
 
-    async function load() {
+    async function loadDashboard(reason) {
       const root = document.getElementById('root');
       const userLabel = document.getElementById('user-label');
       const selectedTheme = resolveBioregionTheme();
       applyBioregionTheme(selectedTheme);
 
       try {
+        if (reason === 'manual') {
+          setRefreshStatus('Manual refresh in progress...', 'warn');
+        }
+
         const [latestRes, allRes] = await Promise.all([
-          fetch('/api/observations/latest'),
+          fetch('/api/observations/latest', { cache: 'no-store' }),
           fetch('/api/observations')
         ]);
 
@@ -1370,8 +1471,12 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
               <div class="empty-note">\${esc(latest.error || 'Add your first iNaturalist observation to begin.')}</div>
             </section>
           \`;
+          lastObservationId = null;
+          setRefreshStatus(\`Live poll active · checked \${formatClock()} · no observations yet\`, 'warn');
           return;
         }
+
+        lastObservationId = getLatestObservationId(latest) || lastObservationId;
 
         const latestObservation = latest.your_observation || {};
         const latestCommonName = latest.species?.common_name || latest.species?.scientific_name || 'Unknown species';
@@ -1456,12 +1561,50 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
             <div class="obs-list">\${historyRows}</div>
           </section>
         \`;
+        setRefreshStatus(\`Live poll active · last full refresh \${formatClock()}\`, 'ok');
       } catch (error) {
-        root.innerHTML = \`<div class="error">Error: \${esc(error.message)}</div>\`;
+        const message = error && error.message ? error.message : 'Unknown error';
+        root.innerHTML = \`<div class="error">Error: \${esc(message)}</div>\`;
+        setRefreshStatus(\`Refresh failed at \${formatClock()}: \${message}\`, 'error');
       }
     }
 
-    load();
+    async function pollLatestObservation() {
+      try {
+        const latest = await fetchLatestObservation();
+        const latestId = getLatestObservationId(latest);
+
+        if (latestId && lastObservationId && latestId !== lastObservationId) {
+          setRefreshStatus('New observation detected. Refreshing dashboard...', 'warn');
+          await loadDashboard('auto');
+          return;
+        }
+
+        if (!lastObservationId && latestId) {
+          lastObservationId = latestId;
+        }
+
+        setRefreshStatus(\`Live poll active · checked \${formatClock()}\`, 'ok');
+      } catch (error) {
+        const message = error && error.message ? error.message : 'poll failed';
+        setRefreshStatus(\`Live poll warning at \${formatClock()}: \${message}\`, 'warn');
+      }
+    }
+
+    function startPolling() {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+      }
+      pollTimer = setInterval(pollLatestObservation, POLL_INTERVAL_MS);
+    }
+
+    document.getElementById('refresh-now').addEventListener('click', function() {
+      loadDashboard('manual');
+    });
+
+    loadDashboard('initial').finally(function() {
+      startPolling();
+    });
   </script>
 </body>
 </html>`;

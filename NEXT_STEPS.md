@@ -5,6 +5,7 @@
 - Worker is live-ready with canonical API routes: `/api/me`, `/api/observations`, `/api/observations/latest`, `/api/species/:id/global`
 - Legacy aliases are still supported: `/me`, `/observations`, `/latest`, `/species/:id/recent`
 - Frontend dashboard renders latest observation, global species pulse, and paginated history
+- Dashboard now auto-polls `/api/observations/latest` every 90 seconds and refreshes on newly detected observations
 - Input validation and structured error handling are implemented in the worker
 - Contract tests pass against live iNaturalist API
 
@@ -29,7 +30,7 @@ Optional quick smoke checks after deploy:
 
 Primary goal: when a new observation is posted (for example, Lily Magnolia), immediately show which San Francisco neighborhoods have the highest observation volume.
 
-- [ ] Add a lightweight poller that checks for a new latest observation on a fixed interval
+- [x] Add a lightweight poller that checks for a new latest observation on a fixed interval
 - [ ] Load SF neighborhood polygons (GeoJSON) and cache them in the worker
 - [ ] Add neighborhood aggregation logic keyed by taxon ID and date window
 - [ ] Expose a new route for neighborhood rankings (species-specific + all-species toggle)
@@ -77,6 +78,7 @@ inat-app/
 ├── package.json
 ├── package-lock.json
 ├── README.md              # Architecture, API reference, setup
+├── ROADMAP.md             # 1-page execution plan and milestone order
 ├── BRAINSTORM.md          # 12 community extension ideas
 └── NEXT_STEPS.md          # This file
 ```
