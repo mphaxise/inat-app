@@ -14,7 +14,7 @@ Browser
         ├── GET /               → serves static HTML/CSS/JS dashboard
         ├── GET /api/me         → your iNat account info
         ├── GET /api/observations           → your full observation history (paginated)
-        ├── GET /api/observations/latest    → latest obs + global cross-query for that species
+        ├── GET /api/observations/latest    → latest or selected obs + global cross-query for that species
         └── GET /api/species/:id/global     → recent global sightings of any taxon
 ```
 
@@ -30,11 +30,12 @@ All endpoints are `GET` only and include CORS headers.
 
 - `/api/me?user=<login>`: returns iNat account/profile summary
 - `/api/observations?user=<login>&per_page=<1-200>&page=<1-1000>`: paginated observation history
-- `/api/observations/latest?user=<login>`: latest observation + global recent sightings of the same species
+- `/api/observations/latest?user=<login>&observation_id=<id>`: latest (default) or selected observation + global recent sightings + same-species photo strip
 - `/api/species/:taxon_id/global?limit=<1-30>`: recent global observations for a taxon
 
 Notes:
 - `user` is optional; fallback order is query param → `INAT_USERNAME` in `wrangler.toml` → `praneet_koppula`.
+- `observation_id` is optional on `/api/observations/latest`; if supplied, it must be a valid observation for the selected user.
 - Canonical endpoints return structured JSON with explicit 4xx/5xx errors.
 - Worker caching is enabled per route with Cloudflare cache TTLs.
 
@@ -67,6 +68,19 @@ Notes:
 - Added global-context helper copy to encourage reading worldwide stats against local ecology
 - Maintained respectful stewardship language that acknowledges Indigenous care of land and water
 - Added an on-page "What This Bioregion Lens Conveys" panel that explains color and motif choices
+
+### Phase 0.3 — Species Neighbor Widgets ✅
+- Added same-species photo neighbors with timeline-aware slotting (previous/current/next)
+- Added stronger fallbacks when photos, coordinates, or newer observations are missing
+- Distances in the photo-strip + map widgets are now shown in miles
+- Added a global map view under the strip, including route lines + legend
+- Added `Photos / Map / Split` control to switch widget layout instantly
+- Map pins and legend rows now deep-link to iNaturalist observations
+
+### Phase 0.4 — Observation History Navigation ✅
+- Latest observation card now includes `Older`, `Newer`, and `Jump to latest` controls
+- Dashboard can load a selected observation using `/api/observations/latest?observation_id=<id>`
+- Entire dashboard re-renders around the selected observation in history mode
 
 ### Phase 1 — Real-time Sync (in progress)
 - Live polling loop now checks `/api/observations/latest` every 90 seconds and auto-refreshes the dashboard when a new observation is detected

@@ -2,7 +2,7 @@
 // Canonical API endpoints:
 //   GET /api/me
 //   GET /api/observations
-//   GET /api/observations/latest
+//   GET /api/observations/latest (optional query: observation_id=123)
 //   GET /api/species/:taxon_id/global
 // Legacy aliases are still supported for compatibility:
 //   /me, /observations, /latest, /species/:taxon_id/recent
@@ -15,6 +15,9 @@ const DEFAULT_PAGE = 1;
 const DEFAULT_SPECIES_LIMIT = 10;
 const MAX_SPECIES_LIMIT = 30;
 const DEFAULT_BIOREGION_KEY = "sf_bay_coast";
+const PHOTO_STRIP_SIDE_COUNT = 2;
+const PHOTO_STRIP_PREVIOUS_MAX = 4;
+const PHOTO_STRIP_QUERY_LIMIT = 30;
 
 const BASE_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -158,26 +161,57 @@ async function handleObservations(url, env) {
 
 async function handleLatest(url, env) {
   const user = resolveUser(url, env);
-
-  const userData = await fetchInat(
-    "/observations",
-    {
-      user_login: user,
-      per_page: 1,
-      order: "desc",
-      order_by: "created_at",
-    },
-    30
+  const requestedObservationId = getIntParam(
+    url,
+    "observation_id",
+    null,
+    1,
+    2147483647
   );
 
-  if (!Array.isArray(userData?.results) || userData.results.length === 0) {
-    return jsonResponse(
-      { error: "No observations found", user },
-      { status: 404, cacheControl: "public, max-age=30" }
+  let latest = null;
+
+  if (requestedObservationId !== null) {
+    const selectedData = await fetchInat(
+      "/observations",
+      {
+        user_login: user,
+        id: requestedObservationId,
+        per_page: 1,
+      },
+      30
     );
+
+    if (!Array.isArray(selectedData?.results) || selectedData.results.length === 0) {
+      throw new HttpError(
+        `Observation '${requestedObservationId}' not found for user '${user}'`,
+        404
+      );
+    }
+
+    latest = selectedData.results[0];
+  } else {
+    const userData = await fetchInat(
+      "/observations",
+      {
+        user_login: user,
+        per_page: 1,
+        order: "desc",
+        order_by: "created_at",
+      },
+      30
+    );
+
+    if (!Array.isArray(userData?.results) || userData.results.length === 0) {
+      return jsonResponse(
+        { error: "No observations found", user },
+        { status: 404, cacheControl: "public, max-age=30" }
+      );
+    }
+
+    latest = userData.results[0];
   }
 
-  const latest = userData.results[0];
   const taxon = latest.taxon;
 
   if (!taxon) {
@@ -186,28 +220,71 @@ async function handleLatest(url, env) {
         user,
         your_observation: formatObservation(latest),
         global_recent: null,
+        species_photo_strip: null,
         note: "Species not yet identified",
       },
       { cacheControl: "public, max-age=30, stale-while-revalidate=120" }
     );
   }
 
-  const globalData = await fetchInat(
+  const taxonQueryBase = {
+    taxon_id: taxon.id,
+    quality_grade: "research,needs_id",
+  };
+  const observedAnchorDate = resolveObservationDate(latest);
+
+  const globalPromise = fetchInat(
     "/observations",
     {
-      taxon_id: taxon.id,
+      ...taxonQueryBase,
       per_page: 10,
       order: "desc",
       order_by: "observed_on",
-      quality_grade: "research,needs_id",
     },
     120
   );
+  const previousPromise = observedAnchorDate
+    ? fetchInat(
+        "/observations",
+        {
+          ...taxonQueryBase,
+          per_page: PHOTO_STRIP_QUERY_LIMIT,
+          order: "desc",
+          order_by: "observed_on",
+          d2: observedAnchorDate,
+        },
+        120
+      )
+    : Promise.resolve({ results: [] });
+  const nextPromise = observedAnchorDate
+    ? fetchInat(
+        "/observations",
+        {
+          ...taxonQueryBase,
+          per_page: PHOTO_STRIP_QUERY_LIMIT,
+          order: "asc",
+          order_by: "observed_on",
+          d1: observedAnchorDate,
+        },
+        120
+      )
+    : Promise.resolve({ results: [] });
+
+  const [globalData, previousData, nextData] = await Promise.all([
+    globalPromise,
+    previousPromise,
+    nextPromise,
+  ]);
 
   const globalObs = (globalData?.results || [])
     .filter((item) => item.user?.login !== user)
     .slice(0, 5)
     .map(formatObservation);
+  const speciesPhotoStrip = buildSpeciesPhotoStrip(
+    latest,
+    previousData?.results || [],
+    nextData?.results || []
+  );
 
   return jsonResponse(
     {
@@ -221,6 +298,7 @@ async function handleLatest(url, env) {
         wikipedia_url: taxon.wikipedia_url || null,
       },
       global_recent: globalObs,
+      species_photo_strip: speciesPhotoStrip,
     },
     { cacheControl: "public, max-age=30, stale-while-revalidate=120" }
   );
@@ -393,6 +471,7 @@ function htmlResponse(body) {
 
 function formatObservation(obs) {
   const taxon = obs?.taxon || {};
+  const coordinates = getObservationCoordinates(obs);
   return {
     id: obs?.id,
     url: obs?.uri || null,
@@ -412,7 +491,192 @@ function formatObservation(obs) {
       name: obs?.user?.name || null,
     },
     photo: obs?.photos?.[0]?.url?.replace("square", "medium") || null,
+    coordinates,
   };
+}
+
+function getObservationCoordinates(obs) {
+  const rawGeo = obs?.geojson?.coordinates;
+  if (Array.isArray(rawGeo) && rawGeo.length >= 2) {
+    const lng = Number(rawGeo[0]);
+    const lat = Number(rawGeo[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      return { lat, lng };
+    }
+  }
+
+  if (typeof obs?.location === "string") {
+    const parts = obs.location.split(",");
+    if (parts.length >= 2) {
+      const lat = Number(parts[0]);
+      const lng = Number(parts[1]);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return { lat, lng };
+      }
+    }
+  }
+
+  return null;
+}
+
+function resolveObservationDate(obs) {
+  if (typeof obs?.observed_on === "string" && /^\d{4}-\d{2}-\d{2}$/.test(obs.observed_on)) {
+    return obs.observed_on;
+  }
+
+  if (typeof obs?.time_observed_at === "string") {
+    const parsed = new Date(obs.time_observed_at);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString().slice(0, 10);
+    }
+  }
+
+  return null;
+}
+
+function buildSpeciesPhotoStrip(latestObservation, previousResults, nextResults) {
+  const latest = formatObservation(latestObservation);
+  const usedIds = new Set();
+  if (latestObservation?.id !== undefined && latestObservation?.id !== null) {
+    usedIds.add(String(latestObservation.id));
+  }
+
+  const previousNearest = collectNeighborPhotos(
+    previousResults,
+    PHOTO_STRIP_PREVIOUS_MAX,
+    usedIds
+  ).map(formatObservation);
+  const next = collectNeighborPhotos(nextResults, PHOTO_STRIP_SIDE_COUNT, usedIds).map(
+    formatObservation
+  );
+
+  if (next.length === 0) {
+    const previousTail = alignPreviousObservations(previousNearest, PHOTO_STRIP_PREVIOUS_MAX);
+    return {
+      observed_on: resolveObservationDate(latestObservation),
+      slots: [
+        {
+          key: "previous_4",
+          role: "previous",
+          label: "Previous 4",
+          observation: previousTail[0] || null,
+          emphasize: false,
+        },
+        {
+          key: "previous_3",
+          role: "previous",
+          label: "Previous 3",
+          observation: previousTail[1] || null,
+          emphasize: false,
+        },
+        {
+          key: "previous_2",
+          role: "previous",
+          label: "Previous 2",
+          observation: previousTail[2] || null,
+          emphasize: false,
+        },
+        {
+          key: "previous_1",
+          role: "previous",
+          label: "Previous 1",
+          observation: previousTail[3] || null,
+          emphasize: false,
+        },
+        {
+          key: "current",
+          role: "current",
+          label: "Current",
+          observation: latest || null,
+          emphasize: false,
+        },
+      ],
+    };
+  }
+
+  const previous = alignPreviousObservations(previousNearest, PHOTO_STRIP_SIDE_COUNT);
+
+  return {
+    observed_on: resolveObservationDate(latestObservation),
+    slots: [
+      {
+        key: "previous_2",
+        role: "previous",
+        label: "Previous 2",
+        observation: previous[0] || null,
+        emphasize: false,
+      },
+      {
+        key: "previous_1",
+        role: "previous",
+        label: "Previous 1",
+        observation: previous[1] || null,
+        emphasize: false,
+      },
+      {
+        key: "current",
+        role: "current",
+        label: "Current",
+        observation: latest || null,
+        emphasize: true,
+      },
+      {
+        key: "next_1",
+        role: "next",
+        label: "Next 1",
+        observation: next[0] || null,
+        emphasize: false,
+      },
+      {
+        key: "next_2",
+        role: "next",
+        label: "Next 2",
+        observation: next[1] || null,
+        emphasize: false,
+      },
+    ],
+  };
+}
+
+function alignPreviousObservations(previousNearest, slotCount) {
+  const aligned = Array.from({ length: slotCount }, () => null);
+  const safe = Array.isArray(previousNearest) ? previousNearest : [];
+  const limit = Math.min(slotCount, safe.length);
+
+  for (let i = 0; i < limit; i += 1) {
+    aligned[slotCount - 1 - i] = safe[i] || null;
+  }
+
+  return aligned;
+}
+
+function collectNeighborPhotos(results, limit, usedIds) {
+  const items = Array.isArray(results) ? results : [];
+  const selected = [];
+
+  for (const item of items) {
+    const id = item?.id;
+    if (id === undefined || id === null) {
+      continue;
+    }
+
+    const key = String(id);
+    if (usedIds.has(key)) {
+      continue;
+    }
+
+    if (!item?.photos?.[0]?.url) {
+      continue;
+    }
+
+    usedIds.add(key);
+    selected.push(item);
+    if (selected.length >= limit) {
+      break;
+    }
+  }
+
+  return selected;
 }
 
 function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
@@ -801,6 +1065,59 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       border-color: var(--bioregion-chip-line);
     }
 
+    .observation-nav {
+      margin-top: 0.78rem;
+      display: grid;
+      gap: 0.36rem;
+    }
+
+    .observation-nav-buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.38rem;
+    }
+
+    .observation-nav-btn {
+      border: 1px solid rgba(25, 64, 39, 0.2);
+      background: rgba(250, 255, 248, 0.86);
+      color: #234028;
+      border-radius: 999px;
+      padding: 0.28rem 0.62rem;
+      font-size: 0.72rem;
+      font-weight: 700;
+      line-height: 1.1;
+      cursor: pointer;
+      transition: transform 160ms ease, border-color 160ms ease, background-color 160ms ease;
+    }
+
+    .observation-nav-btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+      border-color: rgba(20, 90, 50, 0.34);
+      background: rgba(239, 251, 239, 0.96);
+    }
+
+    .observation-nav-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .observation-nav-btn.latest {
+      border-color: rgba(38, 90, 116, 0.28);
+      color: #1f5568;
+      background: rgba(231, 245, 251, 0.92);
+    }
+
+    .observation-nav-status {
+      color: #486047;
+      font-size: 0.74rem;
+      line-height: 1.24;
+    }
+
+    .observation-nav-status.history {
+      color: #5f421f;
+      font-weight: 700;
+    }
+
     .media-frame {
       border-radius: 14px;
       overflow: hidden;
@@ -954,6 +1271,525 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       background: rgba(20, 90, 50, 0.16);
     }
 
+    .species-strip-panel {
+      background:
+        linear-gradient(152deg, rgba(226, 243, 230, 0.8), rgba(247, 251, 243, 0.94)),
+        var(--card);
+      border: 1px solid rgba(36, 78, 49, 0.2);
+    }
+
+    .species-strip-head-tools {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.46rem;
+      flex-wrap: wrap;
+      margin-left: auto;
+    }
+
+    .species-view-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.22rem;
+      border-radius: 999px;
+      border: 1px solid rgba(26, 71, 41, 0.2);
+      background: rgba(235, 247, 236, 0.84);
+      padding: 0.2rem;
+    }
+
+    .species-view-btn {
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      color: #35513d;
+      font-size: 0.67rem;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      padding: 0.2rem 0.52rem;
+      cursor: pointer;
+      transition: background-color 170ms ease, color 170ms ease, transform 170ms ease;
+    }
+
+    .species-view-btn:hover {
+      background: rgba(31, 82, 47, 0.12);
+      color: #244335;
+      transform: translateY(-1px);
+    }
+
+    .species-view-btn.active {
+      background: rgba(28, 83, 46, 0.2);
+      color: #123827;
+      box-shadow: inset 0 0 0 1px rgba(24, 68, 38, 0.2);
+    }
+
+    .species-view-btn:focus-visible {
+      outline: 2px solid rgba(23, 83, 47, 0.48);
+      outline-offset: 1px;
+    }
+
+    .species-strip-meta {
+      margin-top: -0.2rem;
+      margin-bottom: 0.65rem;
+      color: #426045;
+      font-size: 0.78rem;
+      line-height: 1.28;
+    }
+
+    .species-strip-photos {
+      min-width: 0;
+    }
+
+    .species-strip-map {
+      min-width: 0;
+    }
+
+    .species-strip-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 0.72rem;
+    }
+
+    .species-strip-panel[data-species-view='photos'] .species-strip-map {
+      display: none;
+    }
+
+    .species-strip-panel[data-species-view='map'] .species-strip-photos {
+      display: none;
+    }
+
+    .species-strip-panel[data-species-view='map'] .species-strip-meta {
+      color: #3b5943;
+    }
+
+    .species-photo-card {
+      display: grid;
+      gap: 0.44rem;
+      min-width: 0;
+    }
+
+    .species-photo-tile {
+      position: relative;
+      display: block;
+      min-height: 168px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid rgba(20, 42, 18, 0.18);
+      text-decoration: none;
+      color: #f6f9ef;
+      background:
+        linear-gradient(165deg, rgba(38, 88, 50, 0.9), rgba(20, 57, 77, 0.78)),
+        #3a6043;
+      transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+    }
+
+    .species-photo-tile:hover {
+      transform: translateY(-2px);
+      border-color: rgba(20, 90, 50, 0.42);
+      box-shadow: 0 12px 22px rgba(19, 43, 25, 0.2);
+    }
+
+    .species-photo-tile:focus-visible {
+      outline: 2px solid rgba(20, 90, 50, 0.55);
+      outline-offset: 1px;
+    }
+
+    .species-photo-tile::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(13, 25, 14, 0.06) 0%, rgba(13, 23, 15, 0.58) 100%);
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    .species-photo-tile img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .species-photo-current {
+      border-color: rgba(20, 90, 50, 0.44);
+      box-shadow: inset 0 0 0 1px rgba(219, 248, 226, 0.3);
+    }
+
+    .species-photo-chip {
+      position: absolute;
+      top: 0.45rem;
+      left: 0.45rem;
+      z-index: 2;
+      border-radius: 999px;
+      border: 1px solid rgba(236, 247, 232, 0.52);
+      background: rgba(18, 53, 27, 0.52);
+      color: #f1faed;
+      padding: 0.2rem 0.48rem;
+      font-size: 0.67rem;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+
+    .species-photo-current .species-photo-chip {
+      background: rgba(20, 90, 50, 0.7);
+    }
+
+    .species-photo-lightbox {
+      position: absolute;
+      left: 0.48rem;
+      right: 0.48rem;
+      bottom: 0.44rem;
+      z-index: 2;
+      border-radius: 10px;
+      padding: 0.4rem 0.45rem;
+      background: rgba(11, 35, 20, 0.54);
+      border: 1px solid rgba(232, 245, 229, 0.34);
+      backdrop-filter: blur(3px);
+      opacity: 0;
+      transform: translateY(5px);
+      transition: opacity 180ms ease, transform 180ms ease;
+    }
+
+    .species-photo-tile:hover .species-photo-lightbox,
+    .species-photo-tile:focus-visible .species-photo-lightbox {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .species-photo-current .species-photo-lightbox {
+      background: rgba(14, 49, 26, 0.62);
+    }
+
+    .species-photo-empty .species-photo-lightbox {
+      opacity: 1;
+      transform: translateY(0);
+      border-color: rgba(52, 86, 61, 0.24);
+      background: rgba(236, 244, 232, 0.86);
+    }
+
+    .species-photo-lightbox-title {
+      color: rgba(246, 251, 242, 0.98);
+      font-size: 0.7rem;
+      line-height: 1.2;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .species-photo-lightbox-copy {
+      margin-top: 0.16rem;
+      color: rgba(228, 241, 223, 0.96);
+      font-size: 0.64rem;
+      line-height: 1.24;
+    }
+
+    .species-photo-empty-center {
+      position: absolute;
+      inset: 0.8rem 0.8rem 2.7rem;
+      z-index: 2;
+      display: grid;
+      align-content: center;
+      justify-items: center;
+      text-align: center;
+      gap: 0.26rem;
+      color: #2f4934;
+    }
+
+    .species-photo-empty-title {
+      font-size: 0.86rem;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+
+    .species-photo-empty-copy {
+      font-size: 0.7rem;
+      line-height: 1.25;
+      color: #446448;
+      max-width: 20ch;
+    }
+
+    .species-photo-empty {
+      background:
+        linear-gradient(155deg, rgba(233, 243, 229, 0.88), rgba(244, 249, 239, 0.95)),
+        #eef4e8;
+      color: #36503b;
+    }
+
+    .species-photo-empty::after {
+      background: linear-gradient(180deg, rgba(250, 252, 247, 0.12) 0%, rgba(243, 249, 237, 0.74) 100%);
+    }
+
+    .species-photo-empty .species-photo-chip {
+      border-color: rgba(52, 86, 61, 0.28);
+      background: rgba(232, 240, 225, 0.88);
+      color: #2e4a33;
+    }
+
+    .species-photo-empty .species-photo-lightbox-title {
+      color: #36503b;
+    }
+
+    .species-photo-empty .species-photo-lightbox-copy {
+      color: #3f5a44;
+    }
+
+    .species-photo-caption {
+      color: #3f5741;
+      font-size: 0.72rem;
+      line-height: 1.28;
+      min-height: 2.2em;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .species-map-widget {
+      margin-top: 0.3rem;
+      border-radius: 12px;
+      border: 1px solid rgba(27, 63, 39, 0.16);
+      background:
+        linear-gradient(155deg, rgba(244, 250, 242, 0.92), rgba(237, 247, 241, 0.9)),
+        rgba(247, 251, 245, 0.88);
+      padding: 0.66rem;
+      display: grid;
+      gap: 0.52rem;
+    }
+
+    .species-map-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+    }
+
+    .species-map-head h4 {
+      font-family: 'Instrument Serif', Georgia, serif;
+      font-size: 1.14rem;
+      font-weight: 400;
+      color: #203322;
+      letter-spacing: -0.01em;
+    }
+
+    .species-map-sub {
+      margin-top: -0.32rem;
+      color: #4a6650;
+      font-size: 0.74rem;
+      line-height: 1.2;
+    }
+
+    .species-map-note {
+      margin-top: -0.24rem;
+      color: #4f6552;
+      font-size: 0.68rem;
+      line-height: 1.22;
+    }
+
+    .species-map-count {
+      border-radius: 999px;
+      border: 1px solid rgba(26, 71, 41, 0.24);
+      background: rgba(237, 248, 236, 0.8);
+      color: #27503a;
+      padding: 0.2rem 0.52rem;
+      font-size: 0.7rem;
+      font-weight: 700;
+    }
+
+    .species-map-frame {
+      border-radius: 11px;
+      border: 1px solid rgba(20, 46, 30, 0.17);
+      background: linear-gradient(172deg, rgba(193, 223, 217, 0.9), rgba(222, 242, 233, 0.84));
+      overflow: hidden;
+      min-height: 230px;
+      box-shadow: inset 0 1px 0 rgba(245, 253, 248, 0.74);
+    }
+
+    .species-map-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .species-map-ocean {
+      fill: rgba(190, 220, 215, 0.92);
+    }
+
+    .species-map-raster {
+      opacity: 0.44;
+      mix-blend-mode: multiply;
+    }
+
+    .species-map-atmosphere {
+      fill: url(#speciesMapAtmosphere);
+    }
+
+    .species-map-graticule line {
+      stroke: rgba(64, 111, 104, 0.22);
+      stroke-width: 1;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .species-map-equator {
+      stroke: rgba(70, 124, 132, 0.34);
+      stroke-width: 1.4;
+      stroke-dasharray: 5 6;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .species-map-land-fallback polygon {
+      fill: rgba(132, 175, 122, 0.26);
+      stroke: rgba(51, 91, 60, 0.26);
+      stroke-width: 1;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .species-map-route {
+      fill: none;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 7 6;
+      opacity: 0.92;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .species-map-route-previous {
+      stroke: rgba(70, 129, 106, 0.74);
+    }
+
+    .species-map-route-next {
+      stroke: rgba(69, 128, 154, 0.72);
+    }
+
+    .species-map-route-current {
+      stroke: rgba(221, 122, 63, 0.76);
+    }
+
+    .species-map-marker-halo {
+      fill: rgba(246, 254, 248, 0.86);
+      stroke-width: 0;
+    }
+
+    .species-map-marker-core {
+      stroke-width: 1.5;
+      vector-effect: non-scaling-stroke;
+      transform-origin: center;
+      transform-box: fill-box;
+      transition: transform 170ms ease, filter 170ms ease;
+    }
+
+    .species-map-marker text {
+      font-family: 'Manrope', 'Avenir Next', 'Segoe UI', sans-serif;
+      font-size: 13px;
+      font-weight: 800;
+      fill: #1d2f1b;
+      text-anchor: middle;
+      dominant-baseline: middle;
+      paint-order: stroke;
+      stroke: rgba(245, 252, 240, 0.9);
+      stroke-width: 2.4;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .species-map-marker-link {
+      cursor: pointer;
+    }
+
+    .species-map-marker-link:hover .species-map-marker-core,
+    .species-map-marker-link:focus-visible .species-map-marker-core {
+      transform: scale(1.12);
+      filter: saturate(1.08);
+    }
+
+    .species-map-marker-link:focus-visible {
+      outline: none;
+    }
+
+    .species-map-marker-previous .species-map-marker-core {
+      fill: #4b8f73;
+      stroke: rgba(20, 64, 45, 0.72);
+    }
+
+    .species-map-marker-current .species-map-marker-core {
+      fill: #e89a3f;
+      stroke: rgba(120, 57, 21, 0.74);
+    }
+
+    .species-map-marker-next .species-map-marker-core {
+      fill: #4f8e9a;
+      stroke: rgba(23, 66, 82, 0.74);
+    }
+
+    .species-map-legend {
+      list-style: none;
+      display: grid;
+      gap: 0.38rem;
+    }
+
+    .species-map-legend-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.44rem;
+      min-width: 0;
+    }
+
+    .species-map-legend-link {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.44rem;
+      color: inherit;
+      text-decoration: none;
+      border-radius: 10px;
+      padding: 0.18rem 0.2rem;
+      margin: -0.18rem -0.2rem;
+      transition: background-color 170ms ease;
+      min-width: 0;
+      width: 100%;
+    }
+
+    .species-map-legend-link:hover {
+      background: rgba(224, 239, 226, 0.74);
+    }
+
+    .species-map-legend-link:focus-visible {
+      outline: 2px solid rgba(23, 83, 47, 0.4);
+      outline-offset: 1px;
+    }
+
+    .species-map-legend-dot {
+      margin-top: 0.1rem;
+      width: 1.1rem;
+      min-width: 1.1rem;
+      height: 1.1rem;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.65rem;
+      font-weight: 800;
+      color: #f7fef9;
+      box-shadow: inset 0 0 0 1px rgba(15, 37, 23, 0.35);
+    }
+
+    .species-map-dot-previous {
+      background: #4b8f73;
+    }
+
+    .species-map-dot-current {
+      background: #e89a3f;
+    }
+
+    .species-map-dot-next {
+      background: #4f8e9a;
+    }
+
+    .species-map-legend-copy {
+      color: #3e5a42;
+      font-size: 0.72rem;
+      line-height: 1.26;
+      min-width: 0;
+    }
+
     .obs-list {
       display: grid;
       gap: 0.62rem;
@@ -1104,6 +1940,13 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       }
     }
 
+    @media (hover: none) {
+      .species-photo-lightbox {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
     @media (max-width: 940px) {
       .overview-grid,
       .latest-card {
@@ -1112,6 +1955,28 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
 
       .media-frame {
         min-height: 220px;
+      }
+
+      .species-strip-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
+      .species-photo-card-current {
+        grid-column: 1 / -1;
+      }
+
+      .species-photo-card-current .species-photo-tile {
+        min-height: 196px;
+      }
+
+      .species-map-frame {
+        min-height: 210px;
+      }
+
+      .species-strip-head-tools {
+        width: 100%;
+        justify-content: space-between;
+        margin-left: 0;
       }
     }
 
@@ -1148,6 +2013,62 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
         align-items: flex-start;
         flex-direction: column;
       }
+
+      .observation-nav-buttons {
+        width: 100%;
+      }
+
+      .observation-nav-btn {
+        flex: 1 1 calc(50% - 0.38rem);
+        text-align: center;
+      }
+
+      .species-strip-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .species-photo-tile {
+        min-height: 146px;
+      }
+
+      .species-photo-empty-center {
+        inset: 0.64rem 0.64rem 2.5rem;
+      }
+
+      .species-strip-meta {
+        font-size: 0.74rem;
+      }
+
+      .species-photo-card-current {
+        grid-column: 1 / -1;
+      }
+
+      .species-photo-card-current .species-photo-tile {
+        min-height: 174px;
+      }
+
+      .species-map-widget {
+        padding: 0.56rem;
+      }
+
+      .species-map-frame {
+        min-height: 190px;
+      }
+
+      .species-map-head {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .species-view-toggle {
+        width: 100%;
+        justify-content: space-between;
+      }
+
+      .species-view-btn {
+        flex: 1 1 0;
+        text-align: center;
+      }
     }
   </style>
 </head>
@@ -1170,8 +2091,12 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
   </div>
   <script>
     const POLL_INTERVAL_MS = 90 * 1000;
+    const SPECIES_WIDGET_VIEW_MODES = new Set(['photos', 'map', 'split']);
     let pollTimer = null;
     let lastObservationId = null;
+    let selectedObservationId = null;
+    let isDashboardLoading = false;
+    let speciesWidgetViewMode = 'split';
 
     function esc(value) {
       return String(value ?? '').replace(/[&<>"']/g, function(char) {
@@ -1198,8 +2123,20 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       return payload?.your_observation?.id ?? null;
     }
 
-    async function fetchLatestObservation() {
-      const latestRes = await fetch('/api/observations/latest', { cache: 'no-store' });
+    function latestObservationPath(observationId) {
+      if (observationId === null || observationId === undefined) {
+        return '/api/observations/latest';
+      }
+      return '/api/observations/latest?observation_id=' + encodeURIComponent(String(observationId));
+    }
+
+    function parseObservationId(value) {
+      const parsed = Number.parseInt(String(value || ''), 10);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    }
+
+    async function fetchLatestObservation(observationId = null) {
+      const latestRes = await fetch(latestObservationPath(observationId), { cache: 'no-store' });
       const latest = await latestRes.json();
       if (!latestRes.ok) {
         throw new Error(latest.error || 'Failed to fetch latest observation');
@@ -1253,6 +2190,391 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
           </div>
         </article>
       \`;
+    }
+
+    function normalizeSpeciesWidgetViewMode(value) {
+      const normalized = String(value || '').trim().toLowerCase();
+      return SPECIES_WIDGET_VIEW_MODES.has(normalized) ? normalized : 'split';
+    }
+
+    function renderSpeciesWidgetViewToggle(mode) {
+      const activeMode = normalizeSpeciesWidgetViewMode(mode);
+      const items = [
+        { mode: 'photos', label: 'Photos' },
+        { mode: 'map', label: 'Map' },
+        { mode: 'split', label: 'Split' }
+      ];
+
+      return \`
+        <div class="species-view-toggle" role="group" aria-label="Toggle species widget layout">
+          \${items.map(function(item) {
+            const active = item.mode === activeMode;
+            return \`<button type="button" class="species-view-btn\${active ? ' active' : ''}" data-species-view-mode="\${item.mode}" aria-pressed="\${active ? 'true' : 'false'}">\${esc(item.label)}</button>\`;
+          }).join('')}
+        </div>
+      \`;
+    }
+
+    function applySpeciesWidgetView(mode = speciesWidgetViewMode) {
+      const panel = document.querySelector('[data-species-widget]');
+      if (!panel) return;
+      const normalizedMode = normalizeSpeciesWidgetViewMode(mode);
+      speciesWidgetViewMode = normalizedMode;
+      panel.setAttribute('data-species-view', normalizedMode);
+      panel.querySelectorAll('[data-species-view-mode]').forEach(function(button) {
+        const buttonMode = normalizeSpeciesWidgetViewMode(button.getAttribute('data-species-view-mode'));
+        const active = buttonMode === normalizedMode;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
+
+    function renderObservationNav(state) {
+      const olderId = state?.olderObservationId ?? null;
+      const newerId = state?.newerObservationId ?? null;
+      const isHistoryView = Boolean(state?.isHistoryView);
+      const statusClass = isHistoryView ? 'observation-nav-status history' : 'observation-nav-status';
+      const statusText = state?.statusText || (isHistoryView ? 'Browsing earlier observation' : 'Viewing latest observation');
+      const olderAttrs = olderId
+        ? \`data-observation-nav="older" data-observation-id="\${esc(olderId)}"\`
+        : 'data-observation-nav="older" disabled';
+      const newerAttrs = newerId
+        ? \`data-observation-nav="newer" data-observation-id="\${esc(newerId)}"\`
+        : 'data-observation-nav="newer" disabled';
+
+      return \`
+        <div class="observation-nav">
+          <div class="observation-nav-buttons">
+            <button type="button" class="observation-nav-btn" \${olderAttrs}>← Older</button>
+            <button type="button" class="observation-nav-btn" \${newerAttrs}>Newer →</button>
+            <button type="button" class="observation-nav-btn latest" data-observation-nav="latest" \${isHistoryView ? '' : 'disabled'}>Jump to latest</button>
+          </div>
+          <p class="\${statusClass}">\${esc(statusText)}</p>
+        </div>
+      \`;
+    }
+
+    function distanceBetweenObservationsMiles(origin, target) {
+      const originLat = Number(origin?.coordinates?.lat);
+      const originLng = Number(origin?.coordinates?.lng);
+      const targetLat = Number(target?.coordinates?.lat);
+      const targetLng = Number(target?.coordinates?.lng);
+
+      if (
+        !Number.isFinite(originLat) ||
+        !Number.isFinite(originLng) ||
+        !Number.isFinite(targetLat) ||
+        !Number.isFinite(targetLng)
+      ) {
+        return null;
+      }
+
+      const toRad = Math.PI / 180;
+      const dLat = (targetLat - originLat) * toRad;
+      const dLng = (targetLng - originLng) * toRad;
+      const startLat = originLat * toRad;
+      const endLat = targetLat * toRad;
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(startLat) *
+          Math.cos(endLat) *
+          Math.sin(dLng / 2) *
+          Math.sin(dLng / 2);
+      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      return 3958.8 * c;
+    }
+
+    function formatDistanceLabel(distanceMiles) {
+      if (distanceMiles === null) return 'distance unknown';
+      if (distanceMiles < 10) return distanceMiles.toFixed(1) + ' mi away';
+      return Math.round(distanceMiles) + ' mi away';
+    }
+
+    function formatPlaceLabel(observation) {
+      const place = typeof observation?.place === 'string' ? observation.place.trim() : '';
+      if (place) return place;
+      if (observation?.coordinates) {
+        const lat = Number(observation.coordinates.lat);
+        const lng = Number(observation.coordinates.lng);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          return 'Approx ' + lat.toFixed(2) + ', ' + lng.toFixed(2);
+        }
+      }
+      return 'Location not recorded';
+    }
+
+    function slotFallbackContent(role, placeLabel) {
+      if (role === 'current') {
+        return {
+          title: 'Latest observation needs a photo',
+          copy: 'Your anchor sighting is recorded, but no image is attached yet.',
+          caption: placeLabel + ' · add a photo on iNaturalist',
+          lightboxTitle: placeLabel,
+          lightboxCopy: 'Anchor point ready. Add a photo and this tile will bloom.'
+        };
+      }
+      if (role === 'previous') {
+        return {
+          title: 'No earlier photo yet',
+          copy: 'This slot fills when an older same-species photo is available.',
+          caption: 'Waiting for an earlier same-species photo',
+          lightboxTitle: 'Timeline gap',
+          lightboxCopy: 'No earlier photo found yet for this species slice.'
+        };
+      }
+      return {
+        title: 'No later photo yet',
+        copy: 'This slot fills when a newer same-species photo appears.',
+        caption: 'Waiting for a later same-species photo',
+        lightboxTitle: 'Timeline gap',
+        lightboxCopy: 'No later photo found yet for this species slice.'
+      };
+    }
+
+    function whimsicalDistanceCopy(distanceMiles, role) {
+      if (role === 'current') {
+        return 'Anchor point for your latest sighting.';
+      }
+      if (distanceMiles === null) {
+        return 'Distance unknown, but still in your species constellation.';
+      }
+      if (distanceMiles < 1) {
+        return 'Just a short wingbeat from your latest photo.';
+      }
+      if (distanceMiles < 20) {
+        return 'A nearby habitat hop from your latest photo.';
+      }
+      if (distanceMiles < 200) {
+        return 'A regional detour in your species story.';
+      }
+      if (distanceMiles < 1000) {
+        return 'A long migratory leap from your latest sighting.';
+      }
+      return 'A far-orbit cousin in your species sky.';
+    }
+
+    function speciesPhotoTile(slot, order, anchorObservation) {
+      const role = slot?.role === 'current' ? 'current' : slot?.role === 'next' ? 'next' : 'previous';
+      const label = slot?.label || role;
+      const observation = slot?.observation || null;
+      const hasPhoto = Boolean(observation?.photo);
+      const distanceMiles = distanceBetweenObservationsMiles(anchorObservation, observation);
+      const placeLabel = formatPlaceLabel(observation);
+      const fallback = slotFallbackContent(role, placeLabel);
+      const captionDistance = role === 'current' ? 'anchor tile' : formatDistanceLabel(distanceMiles);
+      const caption = hasPhoto
+        ? placeLabel + ' · ' + captionDistance
+        : fallback.caption;
+      const cardClasses = [
+        'species-photo-card',
+        slot?.emphasize ? 'species-photo-card-current' : '',
+        'row-reveal'
+      ].filter(Boolean).join(' ');
+      const tileClasses = [
+        'species-photo-tile',
+        'species-photo-' + role,
+        hasPhoto ? '' : 'species-photo-empty'
+      ].filter(Boolean).join(' ');
+      const alt = \`\${observation?.species?.common_name || observation?.species?.scientific_name || 'Species'} (\${label})\`;
+      const body = \`
+        <span class="species-photo-chip">\${esc(label)}</span>
+        \${hasPhoto
+          ? \`<img src="\${esc(observation.photo)}" alt="\${esc(alt)}">\`
+          : \`<div class="species-photo-empty-center"><p class="species-photo-empty-title">\${esc(fallback.title)}</p><p class="species-photo-empty-copy">\${esc(fallback.copy)}</p></div>\`}
+        <div class="species-photo-lightbox">
+          <p class="species-photo-lightbox-title">\${esc(hasPhoto ? placeLabel : fallback.lightboxTitle)}</p>
+          <p class="species-photo-lightbox-copy">\${esc(hasPhoto ? whimsicalDistanceCopy(distanceMiles, role) : fallback.lightboxCopy)}</p>
+        </div>
+      \`;
+
+      const tile = observation?.url
+        ? \`<a class="\${tileClasses}" href="\${esc(observation.url)}" target="_blank" rel="noopener noreferrer">\${body}</a>\`
+        : \`<article class="\${tileClasses}">\${body}</article>\`;
+
+      return \`
+        <article class="\${cardClasses}" style="--order:\${order};">
+          \${tile}
+          <p class="species-photo-caption">\${esc(caption)}</p>
+        </article>
+      \`;
+    }
+
+    function projectToMapPoint(coordinates) {
+      const lat = Number(coordinates?.lat);
+      const lng = Number(coordinates?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+      return {
+        x: ((lng + 180) / 360) * 1000,
+        y: ((90 - lat) / 180) * 500
+      };
+    }
+
+    function buildMapRoutePath(fromPoint, toPoint, routeIndex) {
+      if (!fromPoint || !toPoint) return '';
+      let targetX = toPoint.x;
+      const deltaXRaw = targetX - fromPoint.x;
+      if (Math.abs(deltaXRaw) > 500) {
+        targetX += deltaXRaw > 0 ? -1000 : 1000;
+      }
+
+      const deltaX = targetX - fromPoint.x;
+      const deltaY = toPoint.y - fromPoint.y;
+      const midX = (fromPoint.x + targetX) / 2;
+      const midY = (fromPoint.y + toPoint.y) / 2;
+      const lift = Math.min(150, 30 + Math.abs(deltaX) * 0.22 + Math.abs(deltaY) * 0.2);
+      const swing = (routeIndex % 2 === 0 ? -1 : 1) * Math.min(72, 16 + Math.abs(deltaY) * 0.18);
+      const controlX = midX + swing;
+      const controlY = Math.max(16, midY - lift);
+
+      return \`M \${fromPoint.x.toFixed(1)} \${fromPoint.y.toFixed(1)} Q \${controlX.toFixed(1)} \${controlY.toFixed(1)} \${targetX.toFixed(1)} \${toPoint.y.toFixed(1)}\`;
+    }
+
+    function renderSpeciesMapWidget(slots, anchorObservation) {
+      const safeSlots = Array.isArray(slots) ? slots : [];
+      const mapped = safeSlots.map(function(slot, index) {
+        const observation = slot?.observation || null;
+        const point = projectToMapPoint(observation?.coordinates);
+        if (!point) return null;
+        const role = slot?.role === 'current' ? 'current' : slot?.role === 'next' ? 'next' : 'previous';
+        const distanceMiles = distanceBetweenObservationsMiles(anchorObservation, observation);
+        const observationUrl = typeof observation?.url === 'string' ? observation.url.trim() : '';
+        return {
+          index,
+          role,
+          label: slot?.label || 'Observation',
+          place: formatPlaceLabel(observation),
+          distanceLabel: role === 'current' ? 'anchor tile' : formatDistanceLabel(distanceMiles),
+          url: observationUrl || null,
+          x: point.x,
+          y: point.y
+        };
+      }).filter(Boolean);
+
+      const unmappedCount = Math.max(0, safeSlots.length - mapped.length);
+
+      if (mapped.length === 0) {
+        const fallbackCopy = safeSlots.length > 0
+          ? safeSlots.length +
+            ' slot' +
+            (safeSlots.length === 1 ? ' is' : 's are') +
+            ' still waiting for coordinates or photos before map pins can land.'
+          : 'No same-species timeline slots are available yet.';
+        return '<div class="empty-note">' + esc(fallbackCopy) + '</div>';
+      }
+
+      const anchorPoint = mapped.find(function(point) {
+        return point.role === 'current';
+      }) || mapped[mapped.length - 1];
+      const mapSubCopy = mapped.length === 1
+        ? 'Only one mapped point is available so far; new coordinates will auto-connect as they appear.'
+        : anchorPoint.role === 'current'
+          ? 'Routes radiate from your current observation (distance shown in miles).'
+          : 'Routes use the nearest mapped anchor available (distance shown in miles).';
+      const mapNoteCopy = unmappedCount === 0
+        ? 'All timeline slots are currently mapped.'
+        : unmappedCount +
+          ' slot' +
+          (unmappedCount === 1 ? '' : 's') +
+          ' still need coordinates or photos before they appear on this map.';
+
+      const routes = mapped
+        .filter(function(point) {
+          return point !== anchorPoint;
+        })
+        .map(function(point, routeIndex) {
+          const path = buildMapRoutePath(anchorPoint, point, routeIndex);
+          return \`<path class="species-map-route species-map-route-\${point.role}" d="\${path}"></path>\`;
+        })
+        .join('');
+
+      const markers = mapped.map(function(point, idx) {
+        const markerRadius = point.role === 'current' ? 8.8 : 7.1;
+        const haloRadius = markerRadius + 2.3;
+        const markerShape = \`
+          <g class="species-map-marker species-map-marker-\${point.role}" style="--order:\${idx};">
+            <circle class="species-map-marker-halo" cx="\${point.x.toFixed(1)}" cy="\${point.y.toFixed(1)}" r="\${haloRadius.toFixed(1)}"></circle>
+            <circle class="species-map-marker-core" cx="\${point.x.toFixed(1)}" cy="\${point.y.toFixed(1)}" r="\${markerRadius.toFixed(1)}"></circle>
+            <text x="\${point.x.toFixed(1)}" y="\${(point.y - 13).toFixed(1)}">\${idx + 1}</text>
+          </g>
+        \`;
+        if (point.url) {
+          return \`<a class="species-map-marker-link" href="\${esc(point.url)}" target="_blank" rel="noopener noreferrer" aria-label="\${esc('Open ' + point.label + ' at ' + point.place)}">\${markerShape}</a>\`;
+        }
+        return markerShape;
+      }).join('');
+
+      const legend = mapped.map(function(point, idx) {
+        const detailCopy = esc(point.label) + ' · ' + esc(point.place) + ' · ' + esc(point.distanceLabel);
+        const legendContent = point.url
+          ? \`
+            <a class="species-map-legend-link" href="\${esc(point.url)}" target="_blank" rel="noopener noreferrer" aria-label="\${esc('Open ' + point.label + ' observation')}">
+              <span class="species-map-legend-dot species-map-dot-\${point.role}">\${idx + 1}</span>
+              <span class="species-map-legend-copy">\${detailCopy}</span>
+            </a>
+          \`
+          : \`
+            <span class="species-map-legend-dot species-map-dot-\${point.role}">\${idx + 1}</span>
+            <span class="species-map-legend-copy">\${detailCopy}</span>
+          \`;
+
+        return \`
+          <li class="species-map-legend-item row-reveal" style="--order:\${idx + 2};">
+            \${legendContent}
+          </li>
+        \`;
+      }).join('');
+
+      return \`
+        <article class="species-map-widget row-reveal" style="--order:6;">
+          <div class="species-map-head">
+            <h4>Global map view</h4>
+            <span class="species-map-count">\${mapped.length}/\${safeSlots.length} mapped</span>
+          </div>
+          <p class="species-map-sub">\${esc(mapSubCopy)}</p>
+          <p class="species-map-note">\${esc(mapNoteCopy)}</p>
+          <div class="species-map-frame">
+            <svg class="species-map-svg" viewBox="0 0 1000 500" role="img" aria-label="Global map of nearby same-species observations">
+              <defs>
+                <linearGradient id="speciesMapAtmosphere" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="rgba(246, 252, 248, 0.18)"></stop>
+                  <stop offset="100%" stop-color="rgba(95, 150, 138, 0.14)"></stop>
+                </linearGradient>
+              </defs>
+              <rect x="0" y="0" width="1000" height="500" class="species-map-ocean"></rect>
+              <image class="species-map-raster" href="https://upload.wikimedia.org/wikipedia/commons/8/80/World_map_-_low_resolution.svg" x="0" y="0" width="1000" height="500" preserveAspectRatio="none"></image>
+              <g class="species-map-graticule">
+                <line x1="0" y1="125" x2="1000" y2="125"></line>
+                <line x1="0" y1="250" x2="1000" y2="250"></line>
+                <line x1="0" y1="375" x2="1000" y2="375"></line>
+                <line x1="250" y1="0" x2="250" y2="500"></line>
+                <line x1="500" y1="0" x2="500" y2="500"></line>
+                <line x1="750" y1="0" x2="750" y2="500"></line>
+              </g>
+              <line class="species-map-equator" x1="0" y1="250" x2="1000" y2="250"></line>
+              <g class="species-map-land-fallback">
+                <polygon points="72,92 137,62 218,72 264,112 256,168 218,214 156,212 108,182 88,138"></polygon>
+                <polygon points="250,235 290,255 306,304 288,364 260,430 220,405 204,340 216,274"></polygon>
+                <polygon points="418,78 514,62 610,74 678,102 716,138 734,196 700,224 632,214 588,248 536,226 492,252 430,230 402,186 408,130"></polygon>
+                <polygon points="556,252 602,268 638,312 626,378 576,436 524,416 502,348 514,288"></polygon>
+                <polygon points="768,312 834,296 904,324 930,372 888,414 808,414 754,374"></polygon>
+              </g>
+              <rect class="species-map-atmosphere" x="0" y="0" width="1000" height="500"></rect>
+              \${routes}
+              \${markers}
+            </svg>
+          </div>
+          <ul class="species-map-legend">\${legend}</ul>
+        </article>
+      \`;
+    }
+    function defaultSpeciesPhotoSlots(currentObservation) {
+      return [
+        { key: 'previous_4', role: 'previous', label: 'Previous 4', observation: null, emphasize: false },
+        { key: 'previous_3', role: 'previous', label: 'Previous 3', observation: null, emphasize: false },
+        { key: 'previous_2', role: 'previous', label: 'Previous 2', observation: null, emphasize: false },
+        { key: 'previous_1', role: 'previous', label: 'Previous 1', observation: null, emphasize: false },
+        { key: 'current', role: 'current', label: 'Current', observation: currentObservation || null, emphasize: false }
+      ];
     }
 
     function formatCount(value) {
@@ -1442,17 +2764,26 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       const selectedTheme = resolveBioregionTheme();
       applyBioregionTheme(selectedTheme);
 
+      if (isDashboardLoading) {
+        return;
+      }
+      isDashboardLoading = true;
+
       try {
         if (reason === 'manual') {
           setRefreshStatus('Manual refresh in progress...', 'warn');
         }
+        if (reason === 'navigate') {
+          setRefreshStatus('Loading selected observation...', 'warn');
+        }
 
         const [latestRes, allRes] = await Promise.all([
-          fetch('/api/observations/latest', { cache: 'no-store' }),
+          fetch(latestObservationPath(selectedObservationId), { cache: 'no-store' }),
           fetch('/api/observations')
         ]);
 
-        const latest = await latestRes.json();
+        let latest = await latestRes.json();
+        let latestFetchOk = latestRes.ok;
         const all = await allRes.json();
 
         if (!allRes.ok) {
@@ -1461,7 +2792,18 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
 
         userLabel.textContent = \`\${formatCount(all.total)} observations shared by \${all.user || 'unknown'}\`;
 
-        if (!latestRes.ok) {
+        if (!latestFetchOk && selectedObservationId !== null) {
+          selectedObservationId = null;
+          const fallbackLatestRes = await fetch('/api/observations/latest', { cache: 'no-store' });
+          latest = await fallbackLatestRes.json();
+          latestFetchOk = fallbackLatestRes.ok;
+          if (!fallbackLatestRes.ok) {
+            throw new Error(latest.error || 'Failed to fetch latest observation');
+          }
+          setRefreshStatus('Selected observation unavailable. Returned to latest.', 'warn');
+        }
+
+        if (!latestFetchOk && selectedObservationId === null) {
           root.innerHTML = \`
             <section class="panel">
               <div class="panel-head">
@@ -1476,13 +2818,68 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
           return;
         }
 
-        lastObservationId = getLatestObservationId(latest) || lastObservationId;
+        const allObservations = Array.isArray(all.observations) ? all.observations : [];
+        const latestFeedObservationId = parseObservationId(allObservations[0]?.id);
+        if (latestFeedObservationId) {
+          lastObservationId = latestFeedObservationId;
+        }
 
         const latestObservation = latest.your_observation || {};
+        const activeObservationId = parseObservationId(latestObservation.id);
+        if (selectedObservationId !== null && activeObservationId && selectedObservationId !== activeObservationId) {
+          selectedObservationId = activeObservationId;
+        }
+        if (
+          selectedObservationId !== null &&
+          latestFeedObservationId &&
+          activeObservationId &&
+          latestFeedObservationId === activeObservationId
+        ) {
+          selectedObservationId = null;
+        }
+
+        const activeObservationIndex = activeObservationId === null
+          ? -1
+          : allObservations.findIndex(function(item) {
+              return parseObservationId(item?.id) === activeObservationId;
+            });
+        const olderObservationId =
+          activeObservationIndex >= 0 && activeObservationIndex < allObservations.length - 1
+            ? parseObservationId(allObservations[activeObservationIndex + 1]?.id)
+            : null;
+        const newerObservationId =
+          activeObservationIndex > 0
+            ? parseObservationId(allObservations[activeObservationIndex - 1]?.id)
+            : null;
+        const isHistoryView =
+          selectedObservationId !== null ||
+          Boolean(
+            latestFeedObservationId &&
+            activeObservationId &&
+            latestFeedObservationId !== activeObservationId
+          );
+        const observationPositionLabel = activeObservationIndex >= 0
+          ? \`Observation \${activeObservationIndex + 1} of \${formatCount(all.total)}\`
+          : isHistoryView
+            ? 'Viewing selected observation'
+            : 'Viewing latest observation';
+        const observationNav = renderObservationNav({
+          olderObservationId,
+          newerObservationId,
+          isHistoryView,
+          statusText: observationPositionLabel,
+        });
+        userLabel.textContent = \`\${formatCount(all.total)} observations shared by \${all.user || 'unknown'}\${isHistoryView ? ' · browsing history' : ''}\`;
+
         const latestCommonName = latest.species?.common_name || latest.species?.scientific_name || 'Unknown species';
         const latestScientificName = latest.species?.scientific_name || '';
         const globalRecent = Array.isArray(latest.global_recent) ? latest.global_recent : [];
-        const allObservations = Array.isArray(all.observations) ? all.observations : [];
+        const speciesPhotoSlotsRaw = Array.isArray(latest.species_photo_strip?.slots)
+          ? latest.species_photo_strip.slots
+          : [];
+        const speciesPhotoSlots = speciesPhotoSlotsRaw.length > 0
+          ? speciesPhotoSlotsRaw
+          : defaultSpeciesPhotoSlots(latestObservation);
         const qualityClass = chipTone(latestObservation.quality_grade);
 
         const globalRows = globalRecent.length > 0
@@ -1496,6 +2893,27 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
               return observationRow(item, index);
             }).join('')
           : '<div class="empty-note">No local history available yet.</div>';
+        const stripAnchorObservation =
+          speciesPhotoSlots.find(function(item) {
+            return item?.role === 'current' && item?.observation;
+          })?.observation || latestObservation;
+        const speciesPhotoRows = speciesPhotoSlots.length > 0
+          ? speciesPhotoSlots.map(function(item, index) {
+              return speciesPhotoTile(item, index, stripAnchorObservation);
+            }).join('')
+          : '';
+        const speciesViewToggleMarkup = renderSpeciesWidgetViewToggle(speciesWidgetViewMode);
+        const speciesPhotosGridMarkup = speciesPhotoRows
+          ? \`<div class="species-strip-grid">\${speciesPhotoRows}</div>\`
+          : '<div class="empty-note">No same-species photos are available yet for this observation.</div>';
+        const speciesMapMarkup = renderSpeciesMapWidget(speciesPhotoSlots, stripAnchorObservation);
+        const speciesPhotoCount = speciesPhotoSlots.reduce(function(total, item) {
+          return total + (item?.observation?.photo ? 1 : 0);
+        }, 0);
+        const speciesPhotoMissingCount = Math.max(0, speciesPhotoSlots.length - speciesPhotoCount);
+        const speciesStripMetaCopy = speciesPhotoMissingCount === 0
+          ? 'All timeline slots have photos.'
+          : \`\${speciesPhotoMissingCount} slot\${speciesPhotoMissingCount === 1 ? '' : 's'} are using graceful fallbacks until more same-species photos appear.\`;
         const globalContextCopy = (selectedTheme.globalContextTemplate || '')
           .replace('{label}', selectedTheme.label || 'your bioregion');
         const lensRows = renderLensMotifs(selectedTheme);
@@ -1513,6 +2931,7 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
                   <span class="chip \${qualityClass}">\${esc(latestObservation.quality_grade || 'unknown')}</span>
                   <span class="chip chip-bioregion">\${esc(selectedTheme.label)}</span>
                 </div>
+                \${observationNav}
               </div>
               <div class="media-frame">
                 \${latestObservation.photo
@@ -1532,6 +2951,19 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
                 ? \`<a class="link-btn" href="\${esc(latest.species.wikipedia_url)}" target="_blank" rel="noopener noreferrer">Open Wikipedia</a>\`
                 : ''}
             </article>
+          </section>
+
+          <section class="panel species-strip-panel" data-species-widget data-species-view="\${esc(speciesWidgetViewMode)}">
+            <div class="panel-head">
+              <h3>Same-species photo neighbors</h3>
+              <div class="species-strip-head-tools">
+                <span class="panel-count">\${speciesPhotoCount}/\${speciesPhotoSlots.length}</span>
+                \${speciesViewToggleMarkup}
+              </div>
+            </div>
+            <p class="species-strip-meta">\${esc(speciesStripMetaCopy)}</p>
+            <div class="species-strip-photos">\${speciesPhotosGridMarkup}</div>
+            <div class="species-strip-map">\${speciesMapMarkup}</div>
           </section>
 
           <section class="panel lens-panel">
@@ -1561,11 +2993,17 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
             <div class="obs-list">\${historyRows}</div>
           </section>
         \`;
-        setRefreshStatus(\`Live poll active · last full refresh \${formatClock()}\`, 'ok');
+        applySpeciesWidgetView(speciesWidgetViewMode);
+        setRefreshStatus(
+          \`\${isHistoryView ? 'History mode active' : 'Live poll active'} · last full refresh \${formatClock()}\`,
+          isHistoryView ? 'warn' : 'ok'
+        );
       } catch (error) {
         const message = error && error.message ? error.message : 'Unknown error';
         root.innerHTML = \`<div class="error">Error: \${esc(message)}</div>\`;
         setRefreshStatus(\`Refresh failed at \${formatClock()}: \${message}\`, 'error');
+      } finally {
+        isDashboardLoading = false;
       }
     }
 
@@ -1575,6 +3013,14 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
         const latestId = getLatestObservationId(latest);
 
         if (latestId && lastObservationId && latestId !== lastObservationId) {
+          if (selectedObservationId !== null) {
+            lastObservationId = latestId;
+            setRefreshStatus(
+              \`New observation available · viewing history mode · checked \${formatClock()}\`,
+              'warn'
+            );
+            return;
+          }
           setRefreshStatus('New observation detected. Refreshing dashboard...', 'warn');
           await loadDashboard('auto');
           return;
@@ -1584,7 +3030,11 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
           lastObservationId = latestId;
         }
 
-        setRefreshStatus(\`Live poll active · checked \${formatClock()}\`, 'ok');
+        if (selectedObservationId !== null) {
+          setRefreshStatus(\`History mode active · checked \${formatClock()}\`, 'warn');
+        } else {
+          setRefreshStatus(\`Live poll active · checked \${formatClock()}\`, 'ok');
+        }
       } catch (error) {
         const message = error && error.message ? error.message : 'poll failed';
         setRefreshStatus(\`Live poll warning at \${formatClock()}: \${message}\`, 'warn');
@@ -1597,6 +3047,33 @@ function renderHtmlUi(defaultBioregionKey = DEFAULT_BIOREGION_KEY) {
       }
       pollTimer = setInterval(pollLatestObservation, POLL_INTERVAL_MS);
     }
+
+    document.getElementById('root').addEventListener('click', function(event) {
+      const speciesViewButton = event.target.closest('[data-species-view-mode]');
+      if (speciesViewButton) {
+        const requestedMode = normalizeSpeciesWidgetViewMode(speciesViewButton.getAttribute('data-species-view-mode'));
+        if (requestedMode !== speciesWidgetViewMode) {
+          applySpeciesWidgetView(requestedMode);
+        }
+        return;
+      }
+
+      const navButton = event.target.closest('[data-observation-nav]');
+      if (!navButton || navButton.disabled) return;
+      if (isDashboardLoading) return;
+
+      const action = navButton.getAttribute('data-observation-nav');
+      if (action === 'latest') {
+        if (selectedObservationId === null) return;
+        selectedObservationId = null;
+      } else {
+        const nextObservationId = parseObservationId(navButton.getAttribute('data-observation-id'));
+        if (nextObservationId === null) return;
+        selectedObservationId = nextObservationId;
+      }
+
+      loadDashboard('navigate');
+    });
 
     document.getElementById('refresh-now').addEventListener('click', function() {
       loadDashboard('manual');
