@@ -103,6 +103,15 @@ Pick a degraded site (a creek, a hillside) and document it over time with iNat o
 
 ---
 
+## 12. Real-Time Neighborhood Observation Pulse
+As soon as someone posts an observation (for example, Lily Magnolia), show a live San Francisco dashboard ranking neighborhoods by observation volume for that species, with an option to switch to all-species totals.
+
+- **iNat hook:** New observation event + taxon-filtered `/observations` aggregation by neighborhood polygon
+- **Community angle:** Instant neighborhood context after every upload
+- **MVP scope:** SF neighborhood map + ranked list refreshed on each new observation
+
+---
+
 ## Prioritization Notes
 
 | Idea | Community Impact | Build Complexity | iNat API Fit |
@@ -118,5 +127,6 @@ Pick a degraded site (a creek, a hillside) and document it over time with iNat o
 | Mentorship Platform | High | High | ⭐⭐ |
 | Story Archive | High | Medium | ⭐ |
 | Restoration Tracker | Medium | Medium | ⭐⭐ |
+| Real-Time Observation Pulse | High | Medium | ⭐⭐⭐ |
 
 **Suggested first extension:** Neighborhood Biodiversity Leaderboard — lowest complexity, highest community visibility, pure iNat API.

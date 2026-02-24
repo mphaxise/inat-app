@@ -13,10 +13,12 @@ Browser
   └── Cloudflare Worker (src/worker.js)
         ├── GET /               → serves static HTML/CSS/JS dashboard
         ├── GET /api/me         → your iNat account info
-        ├── GET /api/observations          → your full observation history (paginated)
-        ├── GET /api/observations/latest   → latest obs + global cross-query for that species
-        └── GET /api/species/:id/global    → recent global sightings of any taxon
+        ├── GET /api/observations           → your full observation history (paginated)
+        ├── GET /api/observations/latest    → latest obs + global cross-query for that species
+        └── GET /api/species/:id/global     → recent global sightings of any taxon
 ```
+
+Legacy aliases are also supported for compatibility: `/me`, `/observations`, `/latest`, `/species/:id/recent`.
 
 All API calls proxy to `api.inaturalist.org/v1`. No auth tokens needed for read-only access — just your username.
 
@@ -25,11 +27,11 @@ All API calls proxy to `api.inaturalist.org/v1`. No auth tokens needed for read-
 ## Implementation Strategy
 
 ### Phase 0 — Foundation ✅
-- Cloudflare Worker serving a dark botanical frontend (EB Garamond, forest-dark)
-- 5 API endpoints wired to iNat's public REST API
+- Cloudflare Worker serving a dark nature-themed frontend
+- 4 API endpoints (+ root dashboard) wired to iNat's public REST API
 - Hero card: your most recent observation with photo, taxon name, place, quality grade
 - Global species pulse: "X total observations worldwide" + chips of most recent global sightings
-- Full observation photo grid (all your history, paginated)
+- Full observation history list (paginated)
 - Test suite (6 contract checks against live API)
 
 ### Phase 1 — Real-time Sync (next)
@@ -64,6 +66,7 @@ npm test
 name = "inat-app"
 main = "src/worker.js"
 compatibility_date = "2024-01-01"
+compatibility_flags = ["nodejs_compat"]
 
 [vars]
 INAT_USERNAME = "praneet_koppula"
@@ -83,5 +86,5 @@ See [BRAINSTORM.md](./BRAINSTORM.md) for 11 community-oriented product ideas tha
 - **Runtime:** Cloudflare Workers (V8 isolates, ~0ms cold start)
 - **API:** iNaturalist REST API v1 (public, no auth required)
 - **Frontend:** Vanilla HTML/CSS/JS (no framework, < 30KB)
-- **Fonts:** EB Garamond (Google Fonts)
+- **Fonts:** System sans-serif stack
 - **Tests:** Node.js (no test runner dependency)
