@@ -18,9 +18,25 @@ Browser
         └── GET /api/species/:id/global     → recent global sightings of any taxon
 ```
 
-Legacy aliases are also supported for compatibility: `/me`, `/observations`, `/latest`, `/species/:id/recent`.
+Legacy aliases are supported for compatibility: `/me`, `/observations`, `/latest`, `/species/:id/recent`.
 
 All API calls proxy to `api.inaturalist.org/v1`. No auth tokens needed for read-only access — just your username.
+
+---
+
+## API Reference
+
+All endpoints are `GET` only and include CORS headers.
+
+- `/api/me?user=<login>`: returns iNat account/profile summary
+- `/api/observations?user=<login>&per_page=<1-200>&page=<1-1000>`: paginated observation history
+- `/api/observations/latest?user=<login>`: latest observation + global recent sightings of the same species
+- `/api/species/:taxon_id/global?limit=<1-30>`: recent global observations for a taxon
+
+Notes:
+- `user` is optional; fallback order is query param → `INAT_USERNAME` in `wrangler.toml` → `praneet_koppula`.
+- Canonical endpoints return structured JSON with explicit 4xx/5xx errors.
+- Worker caching is enabled per route with Cloudflare cache TTLs.
 
 ---
 
@@ -28,15 +44,18 @@ All API calls proxy to `api.inaturalist.org/v1`. No auth tokens needed for read-
 
 ### Phase 0 — Foundation ✅
 - Cloudflare Worker serving a dark nature-themed frontend
-- 4 API endpoints (+ root dashboard) wired to iNat's public REST API
+- Canonical API routes + legacy aliases wired to iNat's public REST API
+- Input validation + normalized error responses
+- Per-route cache policy for upstream iNat requests
 - Hero card: your most recent observation with photo, taxon name, place, quality grade
 - Global species pulse: "X total observations worldwide" + chips of most recent global sightings
 - Full observation history list (paginated)
 - Test suite (6 contract checks against live API)
 
 ### Phase 1 — Real-time Sync (next)
-- Webhook / polling loop so dashboard auto-updates when you log a new Seek observation
-- Push notifications (web push or SMS) when a species you've observed is spotted nearby
+- Polling loop so dashboard auto-updates when you log a new Seek/iNat observation
+- Real-Time Neighborhood Observation Pulse: after each new observation, rank SF neighborhoods by observation volume
+- Optional push notifications (web push or SMS) when a species you've observed is spotted nearby
 
 ### Phase 2 — Community Layer
 - See neighbor observations in your micro-zone (SF neighborhood-level)
@@ -78,7 +97,7 @@ Change `INAT_USERNAME` to any iNat handle to run the dashboard for a different a
 
 ## Community Extension Ideas
 
-See [BRAINSTORM.md](./BRAINSTORM.md) for 11 community-oriented product ideas that extend this foundation.
+See [BRAINSTORM.md](./BRAINSTORM.md) for 12 community-oriented product ideas that extend this foundation.
 
 ---
 

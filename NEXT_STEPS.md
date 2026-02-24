@@ -1,61 +1,82 @@
 # Next Steps
 
-## Deploy (do this first)
+## Current Snapshot (February 24, 2026)
 
-The app is fully built. To get it live:
-
-1. Install Node.js if you haven't: https://nodejs.org
-2. Clone this repo: `git clone https://github.com/mphaxise/inat-app`
-3. `cd inat-app && npm install`
-4. `npx wrangler login` → opens browser to authenticate with Cloudflare
-5. `npm run deploy` → prints your live URL (something like `inat-app.mphaxise.workers.dev`)
+- Worker is live-ready with canonical API routes: `/api/me`, `/api/observations`, `/api/observations/latest`, `/api/species/:id/global`
+- Legacy aliases are still supported: `/me`, `/observations`, `/latest`, `/species/:id/recent`
+- Frontend dashboard renders latest observation, global species pulse, and paginated history
+- Input validation and structured error handling are implemented in the worker
+- Contract tests pass against live iNaturalist API
 
 ---
 
-## Phase 1 — Personal Improvements
+## Deploy Checklist
 
-- [ ] **Auto-refresh** — poll iNat every 5 min so new Seek observations appear automatically without refreshing
-- [ ] **Map view** — plot your observations on a Leaflet map (iNat returns lat/lng for each)
-- [ ] **Species detail page** — click any observation → full species info (Wikipedia summary, IUCN status, range map)
-- [ ] **Observation streaks** — "You've observed something new every day for 3 days" — gamify consistency
-- [ ] **Export** — download your full observation history as CSV or JSON
+1. Install Node.js if needed: https://nodejs.org
+2. Clone the repo: `git clone https://github.com/mphaxise/inat-app`
+3. `cd inat-app && npm install`
+4. `npx wrangler login`
+5. `npm run deploy`
+6. `npm test`
 
-## Phase 2 — Community Layer
+Optional quick smoke checks after deploy:
+1. `curl -sS <your-workers-url>/api/me`
+2. `curl -sS <your-workers-url>/api/observations/latest`
 
-Pick one idea from BRAINSTORM.md to build next. Recommended starting point:
+---
 
-### Neighborhood Biodiversity Leaderboard (lowest complexity, highest impact)
+## Phase 1 — Real-Time Observation Pulse
 
-1. Define SF neighborhood polygons as GeoJSON (use SF OpenData)
-2. Query iNat `/observations` with bounding box for each neighborhood
-3. Rank by unique species count in the last 30 days
-4. Display as a ranked list with neighborhood name, species count, top 3 observed species
-5. Auto-refresh daily
+Primary goal: when a new observation is posted (for example, Lily Magnolia), immediately show which San Francisco neighborhoods have the highest observation volume.
 
-**Estimated build time:** 1–2 days
+- [ ] Add a lightweight poller that checks for a new latest observation on a fixed interval
+- [ ] Load SF neighborhood polygons (GeoJSON) and cache them in the worker
+- [ ] Add neighborhood aggregation logic keyed by taxon ID and date window
+- [ ] Expose a new route for neighborhood rankings (species-specific + all-species toggle)
+- [ ] Add dashboard panel for ranked neighborhoods with last-refresh timestamp
+
+---
+
+## Phase 2 — Personal UX Improvements
+
+- [ ] Map view for personal observations
+- [ ] Species detail view (Wikipedia link, status metadata, recent global trend)
+- [ ] Observation streaks and simple milestones
+- [ ] CSV/JSON export for your own observation history
+
+---
+
+## Phase 3 — Community Layer
+
+Use [BRAINSTORM.md](./BRAINSTORM.md) as the feature backlog. Current recommended first community builds:
+
+1. Real-Time Neighborhood Observation Pulse
+2. Neighborhood Biodiversity Leaderboard
+3. Invasive Species Alert Network
 
 ---
 
 ## Known Constraints
 
-- **iNat rate limits:** ~100 requests/min on public API. For leaderboard with 30+ neighborhoods, batch queries carefully or cache results
-- **Cloudflare Workers free tier:** 100k requests/day — more than enough for personal use; may need to upgrade for community features
-- **Seek sync delay:** There's a 1–5 min lag between Seek observation and iNat API visibility
-- **Photo privacy:** iNat obscures exact coordinates for threatened species — this is intentional, don't try to override it
+- iNat public API rate limits are finite; neighborhood rollups should be cached and batched
+- Cloudflare Workers free tier is enough for personal use, but shared/community traffic may need an upgraded plan
+- Seek-to-iNat sync can lag by 1 to 5 minutes
+- Exact coordinates for sensitive species are intentionally obscured by iNat
 
 ---
 
 ## Repo Structure
 
-```
+```text
 inat-app/
 ├── src/
-│   └── worker.js          # Cloudflare Worker: all API routes + HTML frontend
+│   └── worker.js          # Cloudflare Worker: API routes + HTML frontend
 ├── test/
-│   └── api.test.js        # 6-check contract test suite against live iNat API
-├── wrangler.toml          # Cloudflare Worker config
+│   └── api.test.js        # 6-check contract suite against live iNat API
+├── wrangler.toml          # Worker config + INAT_USERNAME var
 ├── package.json
-├── README.md              # Architecture + setup guide
-├── BRAINSTORM.md          # 11 community extension ideas
+├── package-lock.json
+├── README.md              # Architecture, API reference, setup
+├── BRAINSTORM.md          # 12 community extension ideas
 └── NEXT_STEPS.md          # This file
 ```
