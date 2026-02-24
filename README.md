@@ -43,7 +43,7 @@ Notes:
 ## Implementation Strategy
 
 ### Phase 0 — Foundation ✅
-- Cloudflare Worker serving a dark nature-themed frontend
+- Cloudflare Worker serving a warm, welcoming nature-first dashboard UI
 - Canonical API routes + legacy aliases wired to iNat's public REST API
 - Input validation + normalized error responses
 - Per-route cache policy for upstream iNat requests
@@ -51,6 +51,22 @@ Notes:
 - Global species pulse: "X total observations worldwide" + chips of most recent global sightings
 - Full observation history list (paginated)
 - Test suite (6 contract checks against live API)
+
+### Phase 0.1 — UI Refresh ✅
+- Earth-tone palette (clay, moss, sun) with layered gradients for a warmer visual identity
+- New typography pairing (`Instrument Serif` + `Manrope`) for stronger character and readability
+- Better hierarchy and scanability: upgraded cards, section headers, chips, and count badges
+- Meaningful motion: page-entry and staggered list reveal animations
+- Header copy now includes a stewardship cue: respect for Indigenous stewards of land and water
+- Mobile refinements for observation rows and responsive card layout
+
+### Phase 0.2 — Bioregional Theme Pass ✅
+- Default visual lens tuned to **San Francisco Bay + California Coast** context
+- Header and section copy reframed around local observation context + global comparison
+- Added explicit bioregion chip in the latest observation card
+- Added global-context helper copy to encourage reading worldwide stats against local ecology
+- Maintained respectful stewardship language that acknowledges Indigenous care of land and water
+- Added an on-page "What This Bioregion Lens Conveys" panel that explains color and motif choices
 
 ### Phase 1 — Real-time Sync (next)
 - Polling loop so dashboard auto-updates when you log a new Seek/iNat observation
@@ -89,9 +105,28 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 INAT_USERNAME = "praneet_koppula"
+INAT_BIOREGION = "sf_bay_coast"
 ```
 
 Change `INAT_USERNAME` to any iNat handle to run the dashboard for a different account.
+
+### Bioregion Theme Selection
+
+You can select the UI bioregion lens either by config or query param:
+
+- Worker default: set `INAT_BIOREGION` in `wrangler.toml`
+- Per-request override: visit `/?bioregion=<key>`
+
+Supported keys:
+- `sf_bay_coast`
+- `pacific_northwest`
+- `sonoran_desert`
+
+Example:
+
+```bash
+https://<your-worker>.workers.dev/?bioregion=pacific_northwest
+```
 
 ---
 
@@ -105,5 +140,5 @@ See [BRAINSTORM.md](./BRAINSTORM.md) for 12 community-oriented product ideas tha
 - **Runtime:** Cloudflare Workers (V8 isolates, ~0ms cold start)
 - **API:** iNaturalist REST API v1 (public, no auth required)
 - **Frontend:** Vanilla HTML/CSS/JS (no framework, < 30KB)
-- **Fonts:** System sans-serif stack
+- **Fonts:** `Instrument Serif` + `Manrope` (loaded via Google Fonts)
 - **Tests:** Node.js (no test runner dependency)
