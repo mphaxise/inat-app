@@ -4,6 +4,44 @@ Extensions to the iNat dashboard that turn personal observation into collective 
 
 ---
 
+## Working Log (What Is Already Shipped)
+
+### 2026-02-24 — Observation and Species Context Upgrades
+- Added latest-card history navigation (`Older`, `Newer`, `Jump to latest`) so the dashboard can pivot around prior observations.
+- Added `/api/observations/latest?observation_id=<id>` to load a selected observation as the dashboard anchor.
+- Added same-species photo neighbors strip with timeline-aware placement.
+- Added graceful fallback handling for missing photos, missing coordinates, and missing newer observations.
+- Distances in species widgets now display in miles.
+- Added a global map widget under the strip, with route lines and observation legend.
+- Added `Photos / Map / Split` layout control for the species widget.
+- Made map markers and legend rows clickable to open the source iNaturalist observation.
+
+### 2026-02-24 — Real-Time Foundation
+- Added auto-polling of latest observation every 90 seconds.
+- Added manual refresh + live refresh status indicator.
+- Added clearer status behavior for history mode vs live mode when new observations appear.
+
+---
+
+## New Idea Log (2026-02-24 Refresh)
+
+These were added after seeing the current sandbox widgets in action:
+
+1. **Neighborhood Pulse Mini-Panel**
+   - Inline panel under the same-species strip showing top 3 neighborhoods for the current species.
+   - Fast bridge between personal observation context and community context.
+2. **Species Timeline Scrubber**
+   - Horizontal date scrubber that lets you shift the current anchor observation across time.
+   - Dashboard re-renders all cards/widgets around the selected point in time.
+3. **Map Layer Switches**
+   - Toggle overlays for weather, habitat type, and conservation flags on the global/local map panels.
+4. **Observation Story Mode**
+   - A narrative mode that strings together the five same-species neighbor photos as a mini story arc.
+5. **Field Mission Prompts**
+   - Contextual prompts like “Find one closer sighting” or “Capture one newer observation this week.”
+
+---
+
 ## 1. Nature Walk Matchmaker
 You input your recent observations → get matched with people in your neighborhood who observe similar species. The app suggests a shared walk route based on where both of you have seen things.
 
@@ -19,6 +57,7 @@ SF (or any city) broken into micro-zones. Which neighborhood has the most docume
 - **iNat hook:** `/observations` filtered by bounding box + date range
 - **Civic angle:** Turns passive observation into neighborhood pride
 - **MVP scope:** Static neighborhood polygons + live species count per zone
+- **Status:** Not started, but data model is aligned with current roadmap direction.
 
 ---
 
@@ -109,24 +148,25 @@ As soon as someone posts an observation (for example, Lily Magnolia), show a liv
 - **iNat hook:** New observation event + taxon-filtered `/observations` aggregation by neighborhood polygon
 - **Community angle:** Instant neighborhood context after every upload
 - **MVP scope:** SF neighborhood map + ranked list refreshed on each new observation
+- **Status:** Foundation started (live polling + species-centered dashboard state is already implemented).
 
 ---
 
 ## Prioritization Notes
 
-| Idea | Community Impact | Build Complexity | iNat API Fit |
-|------|-----------------|-----------------|--------------|
-| Neighborhood Leaderboard | High | Low | ⭐⭐⭐ |
-| Phenology Calendar | Medium | Low | ⭐⭐⭐ |
-| Invasive Species Alerts | High | Medium | ⭐⭐⭐ |
-| BioBlitz Organizer | High | Medium | ⭐⭐⭐ |
-| School Dashboard | High | Medium | ⭐⭐⭐ |
-| Migration Tracker | Medium | Medium | ⭐⭐⭐ |
-| Corridor Mapper | Medium | High | ⭐⭐ |
-| Matchmaker | High | High | ⭐⭐ |
-| Mentorship Platform | High | High | ⭐⭐ |
-| Story Archive | High | Medium | ⭐ |
-| Restoration Tracker | Medium | Medium | ⭐⭐ |
-| Real-Time Observation Pulse | High | Medium | ⭐⭐⭐ |
+| Idea | Community Impact | Build Complexity | iNat API Fit | Current Status |
+|------|-----------------|-----------------|--------------|----------------|
+| Neighborhood Leaderboard | High | Low | ⭐⭐⭐ | Planned |
+| Phenology Calendar | Medium | Low | ⭐⭐⭐ | Planned |
+| Invasive Species Alerts | High | Medium | ⭐⭐⭐ | Planned |
+| BioBlitz Organizer | High | Medium | ⭐⭐⭐ | Planned |
+| School Dashboard | High | Medium | ⭐⭐⭐ | Planned |
+| Migration Tracker | Medium | Medium | ⭐⭐⭐ | Planned |
+| Corridor Mapper | Medium | High | ⭐⭐ | Planned |
+| Matchmaker | High | High | ⭐⭐ | Planned |
+| Mentorship Platform | High | High | ⭐⭐ | Planned |
+| Story Archive | High | Medium | ⭐ | Planned |
+| Restoration Tracker | Medium | Medium | ⭐⭐ | Planned |
+| Real-Time Observation Pulse | High | Medium | ⭐⭐⭐ | Foundation started |
 
-**Suggested first extension:** Neighborhood Biodiversity Leaderboard — lowest complexity, highest community visibility, pure iNat API.
+**Suggested next extension:** Real-Time Neighborhood Observation Pulse — it now has the strongest implementation runway because real-time polling and species-centered dashboard state are already shipped.
